@@ -46,6 +46,7 @@ void init_second_uart() {
     usb_config.rx_buffer_size = RX_BUF_SIZE;
     usb_config.tx_buffer_size = TX_BUF_SIZE;
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_config));
+    ESP_LOGI(TAG, "Native USB Serial/JTAG transport enabled");
     usbRxStream = xStreamBufferCreate(RX_BUF_SIZE, 1);
     configASSERT(usbRxStream != NULL);
     xTaskCreate(usb_event_task, "usb_event_task", 3072, NULL, 12, NULL);
