@@ -1,3 +1,6 @@
 # Additional defaults for the direct USB-host H2 AP build.
 # Combine with sdkconfig.defaults; do not use for the normal H2-to-S3 UART build.
 CONFIG_OEPL_USB_SERIAL_JTAG=y
+# This USB-only board build has no external CC1101 module. The H2's integrated
+# IEEE 802.15.4 radio remains available; this only disables optional Sub-GHz support.
+CONFIG_OEPL_SUBGIG_SUPPORT=n
