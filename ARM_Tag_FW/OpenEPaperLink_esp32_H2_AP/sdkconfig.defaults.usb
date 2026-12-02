@@ -1,0 +1,3 @@
+# Additional defaults for the direct USB-host H2 AP build.
+# Combine with sdkconfig.defaults; do not use for the normal H2-to-S3 UART build.
+CONFIG_OEPL_USB_SERIAL_JTAG=y
