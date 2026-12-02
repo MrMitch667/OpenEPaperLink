@@ -1,6 +1,6 @@
 # ESP32-H2 USB host / Home Assistant AP experiment
 
-Status: design notes only; no firmware changes yet.
+Status: initial firmware transport implementation committed; hardware and host-protocol testing still pending.
 
 ## Goal
 
@@ -21,16 +21,39 @@ The current serial abstraction is in `second_uart.c` and exposes `init_second_ua
 
 ## Proposed firmware change
 
-Add a compile-time transport selection for the H2 build:
+Initial implementation adds a compile-time transport selection for the H2 build:
 
 - Existing UART1 transport remains the default for C6 and existing H2/S3 hardware.
-- New USB Serial/JTAG transport is enabled only for the USB-host H2 build.
+- New USB Serial/JTAG transport is enabled only for the USB-host H2 build (`CONFIG_OEPL_USB_SERIAL_JTAG`).
 - Keep the existing transport API so `main.c` and `v2link.c` remain transport-agnostic.
 - USB mode uses the ESP-IDF USB Serial/JTAG driver and not TinyUSB device mode.
 - In USB mode, baud-rate switching is a no-op; the existing ASCII startup negotiation and v2 COBS/CRC framing remain unchanged on the byte stream.
 - Preserve the radio's event queue, retry behaviour, block cache, and real-time tag reply path.
 
-The USB transport must signal/wake the radio main task when data arrives, handle RX buffer overflow safely, and serialize writes so complete protocol frames cannot interleave with event responses.
+The USB transport reads from the ESP-IDF USB driver's RX ring into a 4 KB FreeRTOS stream buffer and wakes the radio main task when data arrives. RX overflow is counted and the partial stream is discarded so protocol framing can resynchronise. USB writes use the driver's buffered write API. The C6 UART path remains selected when the H2-only option is disabled.
+
+
+## Building the USB variant
+
+The normal H2 build remains UART-based. To build the direct-USB variant, use the additional defaults file:
+
+```powershell
+cd ARM_Tag_FW/OpenEPaperLink_esp32_H2_AP
+idf.py -B build-usb -D SDKCONFIG=sdkconfig.usb -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usb" build
+```
+
+The same command is included as a separate H2 USB build in GitHub Actions. The resulting application binary is under `build-usb/`.
+
+For an interactive local build instead, run `idf.py menuconfig` and enable **OEPL config → Use native USB Serial/JTAG for the AP host link**. Do not enable this option on an H2 that is still connected to an S3 over UART.
+
+## Current test status
+
+- [x] Add an H2-only Kconfig option; UART remains the default.
+- [x] Add the USB Serial/JTAG transport behind the existing serial abstraction.
+- [x] Add a separate USB build configuration and CI build step.
+- [ ] Confirm both H2 build variants compile successfully in CI.
+- [ ] Flash the USB variant and verify the ASCII handshake and binary protocol with a PC.
+- [ ] Verify reconnect and sustained transfer behaviour on the actual board.
 
 ## Host-side design
 
