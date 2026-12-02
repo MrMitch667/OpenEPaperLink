@@ -39,6 +39,7 @@ volatile uint32_t uartOverflows = 0;
 
 #if defined(CONFIG_OEPL_USB_SERIAL_JTAG) && CONFIG_OEPL_USB_SERIAL_JTAG
 static StreamBufferHandle_t usbRxStream;
+static void usb_event_task(void *pvParameters);
 
 void init_second_uart() {
     usb_serial_jtag_driver_config_t usb_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
