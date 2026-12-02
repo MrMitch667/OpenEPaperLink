@@ -1,5 +1,15 @@
 menu "OEPL config"
 
+  config OEPL_USB_SERIAL_JTAG
+    depends on IDF_TARGET_ESP32H2
+    bool "Use native USB Serial/JTAG for the AP host link"
+    default n
+    help
+      Use the ESP32-H2 native USB Serial/JTAG controller instead of UART1
+      to connect directly to a host computer. Leave disabled for the normal
+      H2-to-S3 UART connection.
+
+
   choice OEPL_HARDWARE_PROFILE
     prompt "Hardware profile"
     default OEPL_HARDWARE_PROFILE_LILYGO
