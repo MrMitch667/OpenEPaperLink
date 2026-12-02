@@ -43,6 +43,15 @@ jobs:
           target: ${{ matrix.target }}
           path: ARM_Tag_FW/OpenEPaperLink_esp32_${{ matrix.chip }}_AP/
 
+      - name: Build H2 USB Serial/JTAG variant
+        if: matrix.chip == 'H2'
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32h2
+          path: ARM_Tag_FW/OpenEPaperLink_esp32_H2_AP/
+          command: idf.py -B build-usb -D SDKCONFIG=sdkconfig.usb -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usb" build
+
   ap-build:
     name: Build AP FW
     needs: [determine-builds]
