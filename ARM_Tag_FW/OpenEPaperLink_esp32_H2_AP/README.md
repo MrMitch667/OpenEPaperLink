@@ -1,87 +1,185 @@
 # OpenEPaperLink ESP32-H2 USB Access Point
 
-## Overview
+This ESP-IDF project builds the OpenEPaperLink Access Point (AP) firmware for an ESP32-H2 connected directly to a Home Assistant host over USB. It uses the H2's native USB Serial/JTAG peripheral, so a separate ESP32-S3 USB/UART bridge is not required.
 
-This project is an experimental ESP32-H2 Access Point (AP) firmware variant for OpenEPaperLink. Its purpose is to remove the need for an ESP32-S3 as an intermediate USB/UART bridge and connect the AP directly to the Home Assistant host over USB.
-
-The ESP32-H2 handles the OpenEPaperLink radio/AP side. A companion Home Assistant add-on running on the Home Assistant host is intended to communicate with the H2 over its native USB Serial/JTAG interface and act as the bridge to the Home Assistant environment.
-
-This is a different deployment model from the conventional arrangement where an ESP32-S3 is used alongside the radio-capable ESP32 to provide the host connection.
+The firmware in this branch has been built and is running on ESP32-H2 hardware. It has been checked on hardware and appears to operate as intended. The companion Home Assistant USB Bridge add-on is a separate project; its current API coverage and limitations are described below.
 
 ## Architecture
 
 ```text
-                  USB
-+----------------------+       +--------------------------------+
-| ESP32-H2 AP          |<----->| Home Assistant host            |
-|                      |       |                                |
-| - OpenEPaperLink AP  |       | +----------------------------+ |
-| - IEEE 802.15.4 radio|       | | OpenEPaperLink HA add-on   | |
-| - Native USB         |       | |                            | |
-|   Serial/JTAG        |       | | USB transport / AP bridge  | |
-+----------------------+       | +-------------+--------------+ |
-                               |               |                |
-                               |        Home Assistant           |
-                               +--------------------------------+
+ OpenEPaperLink tags
+        |
+        | IEEE 802.15.4
+        |
+   +----v-------------------+
+   | ESP32-H2               |
+   | OpenEPaperLink AP      |
+   |                        |
+   | Native USB Serial/JTAG |
+   +-----------+------------+
+               |
+               | USB
+               |
+   +-----------v------------+
+   | Home Assistant host    |
+   |                        |
+   | OpenEpaperLink USB     |
+   | Bridge add-on          |
+   | HTTP / WebSocket :8080 |
+   +-----------+------------+
+               |
+               | TCP/IP
+               |
+   +-----------v------------+
+   | Existing OpenEPaperLink|
+   | Home Assistant         |
+   | integration            |
+   +------------------------+
 ```
 
-The USB link is intended to carry the AP's binary host protocol. It is not a general-purpose console connection: log output on the same interface can corrupt protocol framing.
+The responsibilities are split as follows:
 
-## Design goals
+- **ESP32-H2 firmware:** runs the AP logic, handles the integrated IEEE 802.15.4 radio, tag communication and the AP-side block cache.
+- **USB Bridge add-on:** owns the USB serial connection, speaks the firmware host protocol, and exposes an AP-style HTTP/WebSocket API to the network.
+- **Existing Home Assistant integration:** connects to the add-on over the network on port `8080`. It does not connect directly to the USB device.
 
-- Use an ESP32-H2 as the AP controller and OpenEPaperLink radio interface.
-- Connect the H2 directly to the Home Assistant host over USB.
-- Use the H2's native USB Serial/JTAG peripheral instead of a separate ESP32-S3 bridge.
-- Let the Home Assistant add-on own the host-side USB connection and bridge communication into Home Assistant.
-- Keep the existing ESP32-S3/UART-based arrangement available as a separate configuration where needed.
+## Firmware source layout
 
-## Firmware configuration
+The H2 project intentionally reuses the existing AP implementation rather than maintaining a second copy of the AP source:
 
-The ESP-IDF project is in this directory.
+- H2 project and configuration: `ARM_Tag_FW/OpenEPaperLink_esp32_H2_AP/`
+- H2 project component registration: `ARM_Tag_FW/OpenEPaperLink_esp32_H2_AP/main/CMakeLists.txt`
+- Shared AP implementation: `ARM_Tag_FW/OpenEPaperLink_esp32_C6_AP/main/`
 
-Two configuration layers are currently present:
+The H2 component's CMake file points to the shared C6 AP source directory. The H2-specific project supplies the target, hardware configuration and transport selection. Keep the shared source directory in place when building this project; it is a build-time dependency.
 
-- `sdkconfig.defaults` — base ESP32-H2 configuration and hardware profile.
-- `sdkconfig.defaults.usb` — additional settings for the direct-USB build.
+## Requirements
 
-The USB-specific configuration enables `CONFIG_OEPL_USB_SERIAL_JTAG`, disables optional Sub-GHz support for this USB-only hardware profile, and disables ESP-IDF logging on the USB interface. The H2's integrated IEEE 802.15.4 radio remains available.
+- ESP32-H2 board with its native USB Serial/JTAG connection exposed.
+- USB data cable connecting the H2 directly to the computer used for flashing, or to the Home Assistant host when running the bridge.
+- ESP-IDF **5.4.0** (the version used to generate the project's checked-in defaults).
+- Python and the toolchain installed by the ESP-IDF installation.
 
-The Kconfig option `OEPL_USB_SERIAL_JTAG` selects native USB Serial/JTAG for the host link. When it is disabled, the intended configuration is the UART-based H2-to-S3 connection.
+The supplied default configuration targets an ESP32-H2 with 4 MB flash. Check the board's flash size and USB connector before flashing. Not every ESP32-H2 board routes native USB Serial/JTAG to every USB connector.
 
-The project configuration identifies ESP-IDF 5.4.0 as its baseline. Build and flashing commands should be treated as provisional until the complete firmware source and USB connection have been built and tested together.
+## Build the USB AP firmware
 
-## Home Assistant add-on
+Run the following from the H2 project directory:
 
-The companion add-on is the host-side part of this design. It is expected to:
+```powershell
+cd ARM_Tag_FW/OpenEPaperLink_esp32_H2_AP
 
-1. Detect and open the H2 USB serial device.
-2. Exchange the AP host protocol with the firmware.
-3. Handle connection loss and reconnection.
-4. Expose the AP connection to the Home Assistant-side OpenEPaperLink services.
+# Load the base H2 configuration followed by the USB-specific overrides.
+$env:SDKCONFIG_DEFAULTS = "sdkconfig.defaults;sdkconfig.defaults.usb"
 
-The add-on is a required part of the direct-USB deployment. The H2 firmware alone does not provide the Home Assistant integration.
+idf.py set-target esp32h2
+idf.py build
+```
 
-> Add the companion add-on repository and its installation/configuration instructions here once its repository and release layout are settled.
+The equivalent commands in a Linux/macOS shell are:
 
-## Hardware and connection notes
+```sh
+cd ARM_Tag_FW/OpenEPaperLink_esp32_H2_AP
 
-- The target is an ESP32-H2 board with its native USB Serial/JTAG connection exposed at the USB connector.
-- Connect the H2 directly to a USB port available to the Home Assistant host.
-- The Home Assistant installation must make the USB serial device available to the add-on (for example, through the relevant device mapping in the add-on configuration).
-- Do not assume that every ESP32-H2 development board routes native USB identically; check the board schematic and confirm which connector exposes USB Serial/JTAG.
+export SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.usb"
 
-Board-specific pin assignments, power requirements, and tested USB device identifiers should be documented here after they have been verified on the actual hardware.
+idf.py set-target esp32h2
+idf.py build
+```
 
-## Current status
+The order of the two defaults files matters: `sdkconfig.defaults.usb` applies the USB-specific overrides after the common H2 settings. In particular, it enables `CONFIG_OEPL_USB_SERIAL_JTAG`, disables optional Sub-GHz/CC1101 support for this USB-only build, and disables ESP-IDF logging on the USB serial interface so text output cannot corrupt the binary protocol.
 
-**Experimental / work in progress.**
+If you are switching from a previous UART or other build configuration, remove the old `sdkconfig` before regenerating the configuration so the new defaults are applied. Keep a backup first if it contains local settings you need.
 
-The repository currently includes the ESP32-H2 project scaffolding, Kconfig option for native USB Serial/JTAG, and the USB-specific sdkconfig defaults. The complete firmware source, a reproducible USB build/flash procedure, and end-to-end testing with the Home Assistant add-on still need to be documented and verified.
+After a successful build, the application binary is:
 
-Do not treat this directory as a ready-to-flash release.
+```
+build/OpenEPaperLink_esp32_H2.bin
+```
 
-## Related project areas
+The repository also includes `compile.ps1`, which loads the ESP-IDF PowerShell environment and runs a clean build. Set `SDKCONFIG_DEFAULTS` to the two-file list above before running that script when creating the USB configuration.
 
-- ESP32-H2 firmware: this directory
-- Existing ESP32-C6 AP firmware: `../OpenEPaperLink_esp32_C6_AP`
-- Home Assistant add-on: link to be added when its repository location is finalized
+## Flash the firmware
+
+Put the board into its ESP32-H2 download/bootloader mode if it does not enter that mode automatically. Connect it using the USB port that exposes native USB Serial/JTAG, then identify the serial port assigned by the operating system.
+
+With the ESP-IDF environment active, run:
+
+```powershell
+idf.py -p COMx flash
+```
+
+Replace `COMx` with the actual Windows port. On Linux, use the device path reported by the system, for example:
+
+```sh
+idf.py -p /dev/ttyACM0 flash
+```
+
+The actual port name varies by board and operating system. Once flashed, connect the H2 to the Home Assistant host using the same native USB Serial/JTAG interface.
+
+**Do not use the USB interface as a normal text console while the AP is running.** In the USB build it carries the binary host protocol, and console output on that interface would corrupt protocol framing. ESP-IDF logging is therefore disabled in the USB-specific defaults. Also make sure the USB Bridge add-on is the only process using the serial device during normal operation.
+
+## Configuration notes
+
+The project has two configuration files:
+
+| File | Purpose |
+| --- | --- |
+| `sdkconfig.defaults` | Common ESP32-H2 target, flash and hardware defaults |
+| `sdkconfig.defaults.usb` | Direct USB-host build overrides |
+
+The Kconfig option `OEPL_USB_SERIAL_JTAG` selects the native USB Serial/JTAG host link. If it is disabled, the H2 project uses the normal UART-based H2-to-S3 connection instead.
+
+The USB-specific defaults disable optional Sub-GHz support because this USB-only hardware profile does not use an external CC1101 module. The H2's integrated IEEE 802.15.4 radio remains enabled.
+
+The project includes both `partitions.csv` for the supplied 4 MB flash configuration and `partitions_2MB.csv` for 2 MB hardware. Select the matching partition table and flash-size settings for the board before building; do not use the 4 MB defaults on a 2 MB board without changing the configuration.
+
+Hardware profile and pin settings are available through the project's ESP-IDF Kconfig menu (`idf.py menuconfig`). The checked-in defaults select the LILYGO AP hardware profile.
+
+## Home Assistant setup
+
+The firmware requires the host-side USB Bridge add-on to expose its AP API to the existing Home Assistant integration.
+
+Repository: [OpenEpaperLink-USB-Bridge](https://github.com/MrMitch667/OpenEpaperLink-USB-Bridge)
+
+1. In Home Assistant, open **Settings → Add-ons → Add-on Store**.
+2. Open the top-right menu and select **Repositories**.
+3. Add `https://github.com/MrMitch667/OpenEpaperLink-USB-Bridge`.
+4. Find **OpenEpaperLink USB Bridge** and install it.
+5. Connect the flashed ESP32-H2 to the Home Assistant host over USB.
+6. In the add-on configuration, select the ESP32-H2 serial device. Prefer a stable `/dev/serial/by-id/...` device path when available.
+7. Start the add-on and check its logs. On a successful connection, the bridge should report information such as the H2 MAC address, firmware version and cache size.
+8. Add or configure the existing **OpenEPaperLink** Home Assistant integration. Enter the Home Assistant host address with port `:8080` (for example, `192.168.1.20:8080`).
+
+The integration connects to the bridge over TCP/IP. Do not enter the USB device path in the integration configuration.
+
+### USB Bridge feature status
+
+The firmware and the add-on have separate maturity and compatibility scopes. The H2 firmware can run the AP, but the currently documented USB Bridge add-on release (0.1.0) is an early integration build and is **not yet a complete replacement for every feature of a conventional AP**.
+
+The add-on currently documents support for USB negotiation and protocol-v2 framing, status and tag check-in events, several AP-facing HTTP/WebSocket endpoints, H2 configuration messages, and transfer helpers for already-prepared tag data.
+
+The add-on README lists these limitations for release 0.1.0:
+
+- Image upload and the complete image conversion / pending-update / block-delivery flow are not implemented.
+- The current check-in information does not provide the full tag database metadata (such as battery, hardware type, dimensions and tag configuration).
+- Reboot, per-tag LED flash and most AP tag commands are not implemented.
+- Full compatibility with every entity and service in the existing integration has not been demonstrated.
+
+Check the [USB Bridge README](https://github.com/MrMitch667/OpenEpaperLink-USB-Bridge) for the latest add-on status before relying on features beyond those listed as implemented there.
+
+## Troubleshooting
+
+- **The H2 does not appear as a serial device:** check that the cable supports data, that the selected connector exposes native USB Serial/JTAG, and that the board is powered and in the expected boot/run mode.
+- **Flashing cannot find the device:** check the port name, close applications that may have it open, and retry with the H2 in download mode.
+- **The add-on cannot connect:** confirm that the correct USB serial device is selected in its configuration and that no other process is holding the port. Review the add-on logs for negotiation or protocol errors.
+- **There is no readable console output:** this is expected for the direct-USB build. The USB interface carries binary protocol traffic and ESP-IDF logging is disabled intentionally.
+
+## Related projects and documentation
+
+- [OpenEPaperLink firmware repository](https://github.com/MrMitch667/OpenEPaperLink)
+- [H2 USB Home Assistant branch](https://github.com/MrMitch667/OpenEPaperLink/tree/feature/h2-usb-homeassistant)
+- [OpenEpaperLink USB Bridge add-on](https://github.com/MrMitch667/OpenEpaperLink-USB-Bridge)
+- [Existing Home Assistant integration](https://github.com/MrMitch667/Home_Assistant_Integration)
+- [Radio protocol v2 design](https://github.com/MrMitch667/OpenEPaperLink/blob/feature/h2-usb-homeassistant/docs/design/radio-protocol-v2.md)
+- [ESP-IDF build system: custom sdkconfig defaults](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32/api-guides/build-system.html#custom-sdkconfig-defaults)
