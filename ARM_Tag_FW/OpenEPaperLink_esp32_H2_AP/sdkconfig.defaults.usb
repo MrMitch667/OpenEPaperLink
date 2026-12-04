@@ -5,6 +5,7 @@ CONFIG_OEPL_USB_SERIAL_JTAG=y
 # IEEE 802.15.4 radio remains available; this only disables optional Sub-GHz support.
 CONFIG_OEPL_SUBGIG_SUPPORT=n
 
-# Keep Info-level startup and USB transport diagnostics in the USB build.
-CONFIG_LOG_DEFAULT_LEVEL_INFO=y
-CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+# The USB serial interface carries the binary COBS protocol. Console log text
+# on this interface corrupts framing, so disable ESP-IDF logging in this build.
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_LOG_MAXIMUM_LEVEL_NONE=y
