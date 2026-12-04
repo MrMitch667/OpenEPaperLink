@@ -34,6 +34,39 @@ This is what it looks like with the wires connected. I've chosen to use 0.635mm 
 
 Not all connections are required by all tags! If you want to solder fewer wires, skip the optional and unused ones.
 
+## ESP32-C3 build (LOLIN C3 Pico, nRF52 SWD)
+
+The C3 build profile is configured for the **LOLIN C3 Pico (ESP32-C3FH4)**. It uses the board's native USB Serial/JTAG interface over its USB-C connector and is intended for nRF52 SWD flashing only. ZBS SPI and CC programming are disabled because their wiring is not defined for this board profile.
+
+Build from `Tag_Flasher/ESP32_Flasher` with PlatformIO:
+
+```sh
+pio run -e C3_Tag_Flasher
+pio run -e C3_Tag_Flasher -t upload
+```
+
+PlatformIO's generic `esp32-c3-devkitm-1` board definition is used for the build configuration; the GPIO assignments below are specifically for the LOLIN C3 Pico.
+
+| Function | LOLIN C3 Pico connection |
+| --- | ---: |
+| SWDIO (called MISO in the flasher source) | GPIO5 (header marked `5`) |
+| SWDCLK | GPIO6 (header marked `6`) |
+| Optional UART RX | GPIO20 (header marked `RX`) |
+| Optional UART TX | GPIO21 (header marked `TX`) |
+| Native USB Serial/JTAG | USB-C connector, GPIO18/19 |
+
+GPIO7 is connected to the onboard WS2812 RGB LED and is not used by this profile. GPIO8 and GPIO9 have strapping functions and are also avoided.
+
+For the SOLUM nRF52811 tag, connect:
+
+- C3 Pico GPIO5 to tag SWDIO.
+- C3 Pico GPIO6 to tag SWDCLK.
+- C3 Pico GND to tag GND.
+
+Power the tag separately at a suitable voltage and share GND. The C3 profile does not provide target power switching or an external reset output. Do not connect the S2 Mini power-control pins to the C3 Pico. Check the tag's board documentation and voltage requirements before connecting anything; the SWD pad mapping and tag supply voltage must be confirmed on the tag itself.
+
+In nRF mode, the flasher source's `FLASHER_EXT_MISO` signal is used as bidirectional SWDIO; it is not SPI MISO. Select the C3 serial port in `OEPL-Flasher.py` and use the `-n` option for nRF52811.
+
 ## Flashing the flasher
 
 Clone the [Tag_Flasher repo](https://github.com/jjwbruijn/OpenEPaperLink/tree/master/Tag_Flasher/ESP32_Flasher) and open into PlatformIO. Choose the correct COM-port and hit 'Upload'.
@@ -41,7 +74,7 @@ Also, the precompiled binaries are part of any [release](https://github.com/jjwb
 
 ## OEPL-Flasher.py
 
-This script connects to the S2-mini's serial port and enables flashing to ZBS243 and nRF52811-based tags.
+This script connects to the Tag Flasher's serial port. The S2 Mini build supports multiple tag families; the LOLIN C3 Pico profile documented above is configured for nRF52811 SWD.
 
 ```shell
 usage: OEPL-Flasher.py [-h] [-p PORT] [-f] [-i] [-n] [-z] [-c] [--internalap] [-e] [--altradio] [--pt] {read,write,autoflash,debug} [filename]
@@ -62,7 +95,7 @@ options:
   -z, --zbs243          ZBS243 programming
   -c, --ccxxxx          CCxxxx programming
   --internalap          Selects the internal accesspoint port
-  -e, --external        Selects the external(side) port
+  --external            Selects the external(side) port
   --altradio            Selects the alternate radio port
   --pt, --passthrough   Enters serial passthrough for debug output after flashing
 ```
@@ -101,15 +134,15 @@ Main article [here](https://github.com/jjwbruijn/OpenEPaperLink/wiki/88MZ100-Pro
 The Tag-Flasher is used in serial passthrough-mode in order to flash the 88MZ100 with a modified flasher-script. A serial DTR/Reset line is used to reset the tag during the connection stage; this is however not strictly necessary! If you connect or reset the tag when prompted by the script, the flasher will work fine.
 
 ```shell
-python3 .\88MZ100-OEPL-Flasher.py COM31 write_flash '0130c8144117.bin'
+python3 .\\88MZ100-OEPL-Flasher.py COM31 write_flash '0130c8144117.bin'
 ```
 
 ## TI CC1110-based
 
 > [!IMPORTANT]
 > Tag flasher version 50 or later is required for CC1110 support.
-> 
-Use with the -c option for CC1110. 
+>
+Use with the -c option for CC1110.
 
 The CC1110 does not have an infopage nor is the Tag's EEPROM accessable. Autoflash is currently not implemented for the CC1110.
 
@@ -117,12 +150,13 @@ The CC1110 does not have an infopage nor is the Tag's EEPROM accessable. Autofla
 python3 OEPL-Flasher.py -e -c -p COM31 read blaat.bin --flash
 ```
 
-See this [page](https://github.com/OpenEPaperLink/OpenEPaperLink/wiki/Chroma-Series-SubGhz-Tags#flashing-cc1110-based-chroma-tags) 
+See this [page](https://github.com/OpenEPaperLink/OpenEPaperLink/wiki/Chroma-Series-SubGhz-Tags#flashing-cc1110-based-chroma-tags)
 on the Wiki for additional information.
 
 ## EFR32-based
 
-This flasher does **NOT** support tags based on the EFR32.  See the [wiki](https://github.com/OpenEPaperLink/OpenEPaperLink/wiki/Flashing-SiLabs-based-M3-Newton-Displays) for information on how to flash those.
+This flasher does **NOT** support tags based on the EFR32. See the [wiki](https://github.com/OpenEPaperLink/OpenEPaperLink/wiki/Flashing-SiLabs-based-M3-Newton-Displays) for information on how to flash those.
+
 ## Credits
 
 Much code was reused from ATC1441's various flashers
@@ -130,4 +164,3 @@ Much code was reused from ATC1441's various flashers
 * [ATC1441's ZBS-Flasher](https://github.com/atc1441/ZBS_Flasher)
 * [ATC1441's 88MZ100 Flasher](https://github.com/atc1441/88MZ100/tree/master/88MZ100_Flasher)
 * [ATC1441's ESP_CC_Flasher](https://github.com/atc1441/ESP_CC_Flasher)
-

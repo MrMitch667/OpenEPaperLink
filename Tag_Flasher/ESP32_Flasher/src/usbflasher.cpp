@@ -1,6 +1,12 @@
 #include <Arduino.h>
 
+#if !defined(CONFIG_IDF_TARGET_ESP32C3)
 #include "USB.h"
+USBCDC USBSerial;
+#else
+// ESP32-C3 exposes its native USB Serial/JTAG CDC port as Arduino Serial.
+#define USBSerial Serial
+#endif
 #include "flasher.h"
 #include "leds.h"
 #include "powermgt.h"
@@ -8,8 +14,6 @@
 #include "swd.h"
 #include "zbs_interface.h"
 #include "cc_interface.h"
-
-USBCDC USBSerial;
 
 QueueHandle_t flasherCmdQueue;
 
@@ -30,7 +34,9 @@ struct flasherCommand {
     uint8_t* data = nullptr;
 };
 
-int8_t powerPins2[] = {16, 17, 18, 21};
+#if defined(FLASHER_EXT_POWER)
+int8_t powerPins2[] = FLASHER_EXT_POWER;
+#endif
 
 bool autoFlash(flasher* f) {
     f->getFirmwareMD5();
@@ -221,6 +227,7 @@ void resetFlasherState() {
     serialPassthroughState = false;
 }
 
+#if !defined(CONFIG_IDF_TARGET_ESP32C3)
 static void usbEventCallback(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
     if (event_base == ARDUINO_USB_EVENTS) {
         arduino_usb_event_data_t* data = (arduino_usb_event_data_t*)event_data;
@@ -287,6 +294,7 @@ static void usbEventCallback(void* arg, esp_event_base_t event_base, int32_t eve
         }
     }
 }
+#endif // !CONFIG_IDF_TARGET_ESP32C3
 
 typedef enum {
     CMD_GET_VERSION = 1,
@@ -459,12 +467,16 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             ESP.restart();
             break;
         case CMD_SET_POWER:
+#if defined(FLASHER_EXT_POWER)
             powerControl(cmd->data[0], (uint8_t*)powerPins2, 4);
+#endif
             sendFlasherAnswer(CMD_SET_POWER, NULL, 0);
             break;
         case CMD_SET_TESTP:
+#if defined(FLASHER_EXT_TEST) && (FLASHER_EXT_TEST >= 0)
             pinMode(FLASHER_EXT_TEST, OUTPUT);
             digitalWrite(FLASHER_EXT_TEST, cmd->data[0]);
+#endif
             sendFlasherAnswer(CMD_SET_TESTP, NULL, 0);
             break;
         case CMD_RESET:
@@ -481,10 +493,12 @@ void processFlasherCommand(struct flasherCommand* cmd) {
                 delete ccflasherp;
                 ccflasherp = nullptr;
             } else {
+#if defined(FLASHER_EXT_RESET) && (FLASHER_EXT_RESET >= 0)
                 pinMode(FLASHER_EXT_RESET, OUTPUT);
                 digitalWrite(FLASHER_EXT_RESET, LOW);
                 vTaskDelay(200 / portTICK_PERIOD_MS);
                 digitalWrite(FLASHER_EXT_RESET, HIGH);
+#endif
             }
             sendFlasherAnswer(CMD_RESET, NULL, 0);
             break;
@@ -523,19 +537,27 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             // Serial.printf("Port selected = %d\n", cmd->data[0]);
             break;
         case CMD_SELECT_ZBS243:
+#if !defined(CONFIG_IDF_TARGET_ESP32C3)
             zbsflasherp = new flasher;
             temp_buff[0] = zbsflasherp->connectTag(selectedFlasherPort);
-            sendFlasherAnswer(CMD_SELECT_ZBS243, temp_buff, 1);
             currentFlasherOffset = 0;
             selectedController = CONTROLLER_ZBS243;
+#else
+            temp_buff[0] = 0; // This C3 build has no ZBS SPI wiring.
+#endif
+            sendFlasherAnswer(CMD_SELECT_ZBS243, temp_buff, 1);
             break;
         case CMD_SELECT_CC:
+#if !defined(CONFIG_IDF_TARGET_ESP32C3)
             ccflasherp = new CC_interface;
             ccflasherp->begin(FLASHER_EXT_CLK,FLASHER_EXT_MISO,FLASHER_EXT_RESET);
             temp_buff[0] = 1;
-            sendFlasherAnswer(CMD_SELECT_CC, temp_buff, 1);
             currentFlasherOffset = 0;
             selectedController = CONTROLLER_CC;
+#else
+            temp_buff[0] = 0; // This C3 build is configured for nRF SWD only.
+#endif
+            sendFlasherAnswer(CMD_SELECT_CC, temp_buff, 1);
             break;
         case CMD_SELECT_NRF82511:
             // powerControl(true, (uint8_t*)powerPins2, 4);
@@ -753,14 +775,32 @@ void usbFlasherTask(void* parameter) {
 #if ARDUINO_USB_MODEflash
 #warning Wrong USB mode is in use, check settings in platformio.ini
 #endif
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+    // The C3 uses its fixed-function USB Serial/JTAG peripheral, not USB-OTG.
+    // Serial is mapped to that CDC interface by ARDUINO_USB_CDC_ON_BOOT.
+    USBSerial.begin(115200);
+    USBSerial.setTimeout(1000);
+#else
     USB.onEvent(usbEventCallback);
     USBSerial.onEvent(usbEventCallback);
     USBSerial.setTimeout(1000);
     USB.begin();
     USBSerial.begin();
+#endif
 
     struct flasherCommand* cmd;
     while (true) {
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+        // The C3 CDC/JTAG driver does not expose the S2 USB-OTG event callbacks.
+        // Poll the CDC stream and feed the same protocol parser.
+        uint8_t rxbuf[64];
+        while (USBSerial.available() > 0) {
+            size_t count = USBSerial.available();
+            if (count > sizeof(rxbuf)) count = sizeof(rxbuf);
+            size_t received = USBSerial.read(rxbuf, count);
+            if (received > 0) flasherUartHandler(rxbuf, (uint8_t)received);
+        }
+#endif
         while (serialPassthroughState) {
             tagDebugPassthrough();
             vTaskDelay(1 / portTICK_PERIOD_MS);

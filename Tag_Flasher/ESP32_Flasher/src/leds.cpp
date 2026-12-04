@@ -169,10 +169,12 @@ void addFadeMono(uint8_t value) {
 }
 
 void showMono(uint8_t brightness) {
+#if defined(FLASHER_LED) && (FLASHER_LED >= 0)
 #ifdef CONFIG_IDF_TARGET_ESP32S2
     ledcWrite(7, gamma8[brightness]);
 #else
     ledcWrite(7, 255 - gamma8[brightness]);
+#endif
 #endif
 }
 
@@ -239,12 +241,12 @@ void ledTask(void* parameter) {
 
     ledQueue = xQueueCreate(30, sizeof(struct ledInstruction*));
 
+#if defined(FLASHER_LED) && (FLASHER_LED >= 0)
     ledcSetup(7, 5000, 8);
-    if (FLASHER_LED != -1) {
-        digitalWrite(FLASHER_LED, HIGH);
-        pinMode(FLASHER_LED, OUTPUT);
-        ledcAttachPin(FLASHER_LED, 7);
-    }
+    digitalWrite(FLASHER_LED, HIGH);
+    pinMode(FLASHER_LED, OUTPUT);
+    ledcAttachPin(FLASHER_LED, 7);
+#endif
 
     struct ledInstruction* monoled = nullptr;
 
