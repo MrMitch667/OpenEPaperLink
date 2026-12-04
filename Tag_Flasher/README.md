@@ -61,9 +61,10 @@ For the SOLUM nRF52811 tag, connect:
 
 - C3 Pico GPIO5 to tag SWDIO.
 - C3 Pico GPIO6 to tag SWDCLK.
+- C3 Pico **3V** pin to tag VCC.
 - C3 Pico GND to tag GND.
 
-Power the tag separately at a suitable voltage and share GND. The C3 profile does not provide target power switching or an external reset output. Do not connect the S2 Mini power-control pins to the C3 Pico. Check the tag's board documentation and voltage requirements before connecting anything; the SWD pad mapping and tag supply voltage must be confirmed on the tag itself.
+The C3 Pico's 3V pin supplies the tag; connect grounds together. Only power the tag this way after confirming that its VCC input accepts 3.3 V and that its current demand is within the C3 Pico board's regulator capability. Do not connect another power source to tag VCC at the same time. The C3 profile does not provide target power switching or an external reset output. Do not connect the S2 Mini power-control pins to the C3 Pico.
 
 In nRF mode, the flasher source's `FLASHER_EXT_MISO` signal is used as bidirectional SWDIO; it is not SPI MISO. Select the C3 serial port in `OEPL-Flasher.py` and use the `-n` option for nRF52811.
 
