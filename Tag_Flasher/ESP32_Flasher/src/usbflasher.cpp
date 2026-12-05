@@ -749,10 +749,15 @@ void processFlasherCommand(struct flasherCommand* cmd) {
                 if (!cmd->len || currentFlasherOffset >= SIM_NRF_FLASH_SIZE || cmd->len > SIM_NRF_FLASH_SIZE - currentFlasherOffset)
                     sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
                 else {
-                    uint32_t first = currentFlasherOffset / SIM_NRF_PAGE_SIZE;
-                    uint32_t last = (currentFlasherOffset + cmd->len - 1) / SIM_NRF_PAGE_SIZE;
-                    for (uint32_t page = first; page <= last; ++page)
-                        memset(simNrfFlash + page * SIM_NRF_PAGE_SIZE, 0xFF, SIM_NRF_PAGE_SIZE);
+                    // Match the real backend: erase only when the write reaches a page boundary.
+                    for (uint32_t address = currentFlasherOffset; address < currentFlasherOffset + cmd->len;) {
+                        if (address % SIM_NRF_PAGE_SIZE == 0) {
+                            memset(simNrfFlash + address, 0xFF, SIM_NRF_PAGE_SIZE);
+                            address += SIM_NRF_PAGE_SIZE;
+                        } else {
+                            ++address;
+                        }
+                    }
                     memcpy(simNrfFlash + currentFlasherOffset, cmd->data, cmd->len);
                     currentFlasherOffset += cmd->len;
                     sendFlasherAnswer(CMD_WRITE_FLASH, NULL, 0);
