@@ -153,6 +153,8 @@ struct SimUsbDiagnostics {
     uint32_t timeoutExpectedLen = 0;
     uint32_t timeoutDataIndex = 0;
     uint32_t lastReadSize = 0;
+    uint32_t maxReadGapMs = 0;
+    uint32_t parserBytesProcessed = 0;
 };
 static SimUsbDiagnostics simUsbDiag;
 
@@ -287,7 +289,13 @@ void flasherUartHandler(uint8_t* data, uint8_t len) {
         simUsbDiag.parserDataIndex = flasherCmdDataIndex;
         simUsbDiag.parserCommand = (cmd != nullptr) ? cmd->command : 0;
         simUsbDiag.parserLastByte = usbbyte;
+        simUsbDiag.parserBytesProcessed++;
 #endif
+        // The timeout is an inter-byte timeout, not a whole-frame deadline.
+        // Refresh it as each byte is consumed so large frames can span USB reads.
+        if (flasherSerialState != FLASHER_WAIT_A) {
+            flasherLastCmd = millis();
+        }
     }
 }
 
@@ -557,7 +565,7 @@ void processFlasherCommand(struct flasherCommand* cmd) {
     switch (cmd->command) {
 #if defined(FLASHER_SIMULATOR)
         case CMD_SIM_DIAGNOSTICS: {
-            uint8_t diagnostics[80];
+            uint8_t diagnostics[88];
             simDiagPut32(diagnostics + 0, simUsbDiag.rxBytes);
             simDiagPut32(diagnostics + 4, simUsbDiag.rxReadCalls);
             simDiagPut32(diagnostics + 8, simUsbDiag.maxAvailable);
@@ -578,6 +586,8 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             simDiagPut32(diagnostics + 68, simUsbDiag.timeoutExpectedLen);
             simDiagPut32(diagnostics + 72, simUsbDiag.timeoutDataIndex);
             simDiagPut32(diagnostics + 76, simUsbDiag.lastReadSize);
+            simDiagPut32(diagnostics + 80, simUsbDiag.maxReadGapMs);
+            simDiagPut32(diagnostics + 84, simUsbDiag.parserBytesProcessed);
             sendFlasherAnswer(cmd->command, diagnostics, sizeof(diagnostics));
             break;
         }
@@ -1008,6 +1018,9 @@ void usbFlasherTask(void* parameter) {
 #endif
 
     struct flasherCommand* cmd;
+#if defined(FLASHER_SIMULATOR) && defined(CONFIG_IDF_TARGET_ESP32C3)
+    uint32_t lastUsbReadMs = 0;
+#endif
     while (true) {
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
         // The C3 CDC/JTAG driver does not expose the S2 USB-OTG event callbacks.
@@ -1022,6 +1035,14 @@ void usbFlasherTask(void* parameter) {
             size_t received = USBSerial.read(rxbuf, count);
             if (received > 0) {
 #if defined(FLASHER_SIMULATOR)
+                const uint32_t now = millis();
+                if (lastUsbReadMs != 0) {
+                    const uint32_t readGap = now - lastUsbReadMs;
+                    if (readGap > simUsbDiag.maxReadGapMs) {
+                        simUsbDiag.maxReadGapMs = readGap;
+                    }
+                }
+                lastUsbReadMs = now;
                 simUsbDiag.rxBytes += (uint32_t)received;
                 simUsbDiag.rxReadCalls++;
                 simUsbDiag.lastReadSize = (uint32_t)received;
