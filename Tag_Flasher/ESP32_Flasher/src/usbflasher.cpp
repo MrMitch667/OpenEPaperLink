@@ -1003,35 +1003,81 @@ void tagDebugPassthrough() {
     }
 }
 
+// The command worker may spend a significant amount of time in SWD operations.
+// Keep it separate from USB reception so the C3 continues draining the USB
+// Serial/JTAG RX FIFO while a flash/erase command is being executed.
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+static void flasherCommandTask(void* parameter) {
+    struct flasherCommand* cmd = nullptr;
+
+    while (true) {
+        BaseType_t queuereceive = xQueueReceive(
+            flasherCmdQueue, &cmd, 1000 / portTICK_PERIOD_MS
+        );
+
+        if (queuereceive == pdTRUE) {
+            processFlasherCommand(cmd);
+            lastCmdTimeStamp = millis();
+
+            if (cmd->data != nullptr) {
+                free(cmd->data);
+            }
+            delete cmd;
+        } else if (lastCmdTimeStamp) {
+            if (millis() - lastCmdTimeStamp > USBFLASHER_CONNECTION_TIMEOUT) {
+                flasherCommandTimeout();
+            }
+        }
+    }
+}
+#endif
+
 void usbFlasherTask(void* parameter) {
     flasherCmdQueue = xQueueCreate(10, sizeof(struct flasherCommand*));
+    if (flasherCmdQueue == nullptr) {
+        // There is no useful recovery path without the command queue.
+        while (true) {
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+        }
+    }
+
 #if ARDUINO_USB_MODEflash
 #warning Wrong USB mode is in use, check settings in platformio.ini
 #endif
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
-    // The C3 uses its fixed-function USB Serial/JTAG peripheral, not USB-OTG.
-    // Serial is mapped to that CDC interface by ARDUINO_USB_CDC_ON_BOOT.
+    // The C3 uses its fixed-function USB Serial/JTAG peripheral. Arduino
+    // Serial is mapped to this interface by ARDUINO_USB_CDC_ON_BOOT.
     USBSerial.begin(115200);
     USBSerial.setTimeout(1000);
-#else
-    USB.onEvent(usbEventCallback);
-    USBSerial.onEvent(usbEventCallback);
-    USBSerial.setTimeout(1000);
-    USB.begin();
-    USBSerial.begin();
-#endif
 
-    struct flasherCommand* cmd;
-#if defined(FLASHER_SIMULATOR) && defined(CONFIG_IDF_TARGET_ESP32C3)
+    // USB RX runs at a higher priority than the command worker. It never runs
+    // SWD operations, waits for a command response, or performs flash erases.
+    // This keeps incoming USB frames moving even when the target is slow.
+    if (xTaskCreate(
+            flasherCommandTask,
+            "flasher_cmd",
+            8192,
+            nullptr,
+            configMAX_PRIORITIES - 11,
+            nullptr
+        ) != pdPASS) {
+        while (true) {
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+        }
+    }
+
+    uint8_t passthroughBuf[64];
+    uint8_t passthroughLen = 0;
+#if defined(FLASHER_SIMULATOR)
     uint32_t lastUsbReadMs = 0;
 #endif
+
     while (true) {
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-        // The C3 CDC/JTAG driver does not expose the S2 USB-OTG event callbacks.
-        // Read only bytes that are already available. Stream::read(buffer, len)
-        // can wait for the full requested length and stall this receive task.
-        uint8_t passthroughBuf[64];
-        uint8_t passthroughLen = 0;
+        bool receivedAny = false;
+
+        // Drain all bytes already buffered by the USB Serial/JTAG driver.
+        // Read one byte at a time: Stream::read(buffer, len) can wait for the
+        // full requested count and block this high-priority receive task.
         while (USBSerial.available() > 0) {
 #if defined(FLASHER_SIMULATOR)
             const size_t availableBeforeRead = USBSerial.available();
@@ -1039,8 +1085,6 @@ void usbFlasherTask(void* parameter) {
                 simUsbDiag.maxAvailable = (uint32_t)availableBeforeRead;
             }
 #endif
-            // available() guarantees that read() should return immediately;
-            // unlike read(buffer, len), this never waits for a requested byte count.
             const int received = USBSerial.read();
             if (received < 0) {
 #if defined(FLASHER_SIMULATOR)
@@ -1048,6 +1092,7 @@ void usbFlasherTask(void* parameter) {
 #endif
                 break;
             }
+            receivedAny = true;
 
 #if defined(FLASHER_SIMULATOR)
             const uint32_t now = millis();
@@ -1064,6 +1109,7 @@ void usbFlasherTask(void* parameter) {
             simUsbDiag.lastReadSize = 1;
             if (simUsbDiag.maxRead < 1) simUsbDiag.maxRead = 1;
 #endif
+
             if (serialPassthroughState) {
                 passthroughBuf[passthroughLen++] = (uint8_t)received;
                 if (passthroughLen == sizeof(passthroughBuf)) {
@@ -1071,27 +1117,45 @@ void usbFlasherTask(void* parameter) {
                     passthroughLen = 0;
                 }
             } else {
-                // Feed each byte immediately so the parser's inter-byte timeout
-                // measures the actual receive stream, not the size of a batch.
-                uint8_t rxbyte = (uint8_t)received;
-                flasherUartHandler(&rxbyte, 1);
+                const uint8_t rxbyte = (uint8_t)received;
+                flasherUartHandler((uint8_t*)&rxbyte, 1);
             }
         }
+
         if (passthroughLen > 0) {
             Serial1.write(passthroughBuf, passthroughLen);
+            passthroughLen = 0;
         }
-#endif
+
+        if (serialPassthroughState) {
+            tagDebugPassthrough();
+        }
+
+        // Yield when the USB RX buffer is empty. This lets the lower-priority
+        // command worker run without delaying the next USB packet.
+        if (!receivedAny) {
+            vTaskDelay(1 / portTICK_PERIOD_MS);
+        }
+    }
+#else
+    USB.onEvent(usbEventCallback);
+    USBSerial.onEvent(usbEventCallback);
+    USBSerial.setTimeout(1000);
+    USB.begin();
+    USBSerial.begin();
+
+    // On USB-OTG targets, CDC RX events feed the parser and this task remains
+    // the command worker, preserving the existing S2 behaviour.
+    struct flasherCommand* cmd = nullptr;
+    while (true) {
         while (serialPassthroughState) {
             tagDebugPassthrough();
             vTaskDelay(1 / portTICK_PERIOD_MS);
         }
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-        // Keep polling USB frequently: the C3 has no CDC RX event callback, and
-        // blocking here can split a multi-packet command beyond the parser timeout.
-        BaseType_t queuereceive = xQueueReceive(flasherCmdQueue, &cmd, 10 / portTICK_PERIOD_MS);
-#else
-        BaseType_t queuereceive = xQueueReceive(flasherCmdQueue, &cmd, 1000 / portTICK_PERIOD_MS);
-#endif
+
+        BaseType_t queuereceive = xQueueReceive(
+            flasherCmdQueue, &cmd, 1000 / portTICK_PERIOD_MS
+        );
         if (queuereceive == pdTRUE) {
             processFlasherCommand(cmd);
             lastCmdTimeStamp = millis();
@@ -1099,11 +1163,11 @@ void usbFlasherTask(void* parameter) {
                 free(cmd->data);
             }
             delete cmd;
-        } else {
-            if (lastCmdTimeStamp) {
-                if (millis() - lastCmdTimeStamp > USBFLASHER_CONNECTION_TIMEOUT)
-                    flasherCommandTimeout();
+        } else if (lastCmdTimeStamp) {
+            if (millis() - lastCmdTimeStamp > USBFLASHER_CONNECTION_TIMEOUT) {
+                flasherCommandTimeout();
             }
         }
     }
+#endif
 }
