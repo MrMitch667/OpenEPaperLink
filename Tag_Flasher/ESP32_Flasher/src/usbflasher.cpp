@@ -1,4 +1,7 @@
 #include <Arduino.h>
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#include "driver/usb_serial_jtag.h"
+#endif
 
 #if !defined(CONFIG_IDF_TARGET_ESP32C3)
 #include "USB.h"
@@ -1066,35 +1069,30 @@ void usbFlasherTask(void* parameter) {
         }
     }
 
-    uint8_t passthroughBuf[64];
-    uint8_t passthroughLen = 0;
+    uint8_t rxBuffer[64];
 #if defined(FLASHER_SIMULATOR)
     uint32_t lastUsbReadMs = 0;
 #endif
 
     while (true) {
-        bool receivedAny = false;
-
-        // Drain all bytes already buffered by the USB Serial/JTAG driver.
-        // Read one byte at a time: Stream::read(buffer, len) can wait for the
-        // full requested count and block this high-priority receive task.
-        while (USBSerial.available() > 0) {
-#if defined(FLASHER_SIMULATOR)
-            const size_t availableBeforeRead = USBSerial.available();
-            if (availableBeforeRead > simUsbDiag.maxAvailable) {
-                simUsbDiag.maxAvailable = (uint32_t)availableBeforeRead;
-            }
-#endif
-            const int received = USBSerial.read();
-            if (received < 0) {
-#if defined(FLASHER_SIMULATOR)
-                simUsbDiag.emptyReads++;
-#endif
-                break;
-            }
-            receivedAny = true;
+        // Read directly from the ESP-IDF USB Serial/JTAG driver's RX ring
+        // buffer. USBSerial.begin() above initializes this same peripheral;
+        // the non-blocking IDF call drains up to one USB packet per iteration.
+        const int received = usb_serial_jtag_read_bytes(
+            rxBuffer, sizeof(rxBuffer), 0
+        );
+        const bool receivedAny = received > 0;
 
 #if defined(FLASHER_SIMULATOR)
+        if (received > 0) {
+            const uint32_t count = (uint32_t)received;
+            if (count > simUsbDiag.maxAvailable) {
+                simUsbDiag.maxAvailable = count;
+            }
+            if (count > simUsbDiag.maxRead) {
+                simUsbDiag.maxRead = count;
+            }
+
             const uint32_t now = millis();
             if (lastUsbReadMs != 0) {
                 const uint32_t readGap = now - lastUsbReadMs;
@@ -1103,36 +1101,31 @@ void usbFlasherTask(void* parameter) {
                 }
             }
             lastUsbReadMs = now;
-            simUsbDiag.rxBytes++;
+            simUsbDiag.rxBytes += count;
             simUsbDiag.rxReadCalls++;
-            simUsbDiag.singleByteReads++;
-            simUsbDiag.lastReadSize = 1;
-            if (simUsbDiag.maxRead < 1) simUsbDiag.maxRead = 1;
+            if (count == 1) simUsbDiag.singleByteReads++;
+            simUsbDiag.lastReadSize = count;
+        } else {
+            simUsbDiag.emptyReads++;
+        }
 #endif
 
+        if (receivedAny) {
             if (serialPassthroughState) {
-                passthroughBuf[passthroughLen++] = (uint8_t)received;
-                if (passthroughLen == sizeof(passthroughBuf)) {
-                    Serial1.write(passthroughBuf, passthroughLen);
-                    passthroughLen = 0;
-                }
+                Serial1.write(rxBuffer, (size_t)received);
             } else {
-                uint8_t rxbyte = (uint8_t)received;
-                flasherUartHandler(&rxbyte, 1);
+                // The parser consumes arbitrary byte batches and refreshes its
+                // inter-byte timeout for every byte inside the frame.
+                flasherUartHandler(rxBuffer, (uint8_t)received);
             }
-        }
-
-        if (passthroughLen > 0) {
-            Serial1.write(passthroughBuf, passthroughLen);
-            passthroughLen = 0;
         }
 
         if (serialPassthroughState) {
             tagDebugPassthrough();
         }
 
-        // Yield when the USB RX buffer is empty. This lets the lower-priority
-        // command worker run without delaying the next USB packet.
+        // Yield when the RX ring is empty. This lets the lower-priority command
+        // worker run without delaying the next USB packet.
         if (!receivedAny) {
             vTaskDelay(1 / portTICK_PERIOD_MS);
         }
