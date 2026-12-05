@@ -140,8 +140,17 @@ void flasherUartHandler(uint8_t* data, uint8_t len) {
     static uint8_t curLenIndex = 0;
 
     if ((flasherSerialState != FLASHER_WAIT_A) && (millis() - flasherLastCmd >= 225)) {
+#if defined(FLASHER_SIMULATOR)
+        simUsbDiag.parserTimeouts++;
+#endif
+        if (cmd != nullptr) {
+            if (cmd->data != nullptr) free(cmd->data);
+            delete cmd;
+            cmd = nullptr;
+        }
+        flasherCmdDataIndex = 0;
+        curLenIndex = 0;
         flasherSerialState = FLASHER_WAIT_A;
-        // we should probably do something with stale commands containing data (data leak!)
     }
 
     while (len--) {
@@ -159,6 +168,9 @@ void flasherUartHandler(uint8_t* data, uint8_t len) {
                 if (usbbyte == 'T') {
                     flasherSerialState = FLASHER_WAIT_CMD;
                     cmd = new flasherCommand;
+#if defined(FLASHER_SIMULATOR)
+                    simUsbDiag.framesStarted++;
+#endif
                     flasherCRC = 0xAB34;
                     flasherCmdDataIndex = 0;
                 } else {
@@ -181,7 +193,9 @@ void flasherUartHandler(uint8_t* data, uint8_t len) {
                         cmd->data = (uint8_t*)calloc(cmd->len, 1);
                         if (cmd->data == nullptr) {
                             delete cmd;
+                            cmd = nullptr;
                             flasherSerialState = FLASHER_WAIT_A;
+                            break;
                         }
                         flasherSerialState = FLASHER_WAIT_DATA;
                     } else {
@@ -204,13 +218,26 @@ void flasherUartHandler(uint8_t* data, uint8_t len) {
             case FLASHER_WAIT_CRCL:
                 flasherCRC -= ((uint16_t)usbbyte);
                 if (flasherCRC) {
+#if defined(FLASHER_SIMULATOR)
+                    simUsbDiag.crcErrors++;
+#endif
+                    if (cmd != nullptr) {
+                        if (cmd->data != nullptr) free(cmd->data);
+                        delete cmd;
+                    }
                     cmd = nullptr;
-                    // we should probably delete the cmd and associated data here (data leak)
                 } else {
                     BaseType_t queuestatus = xQueueSend(flasherCmdQueue, &cmd, 0);
                     if (queuestatus == pdFALSE) {
+#if defined(FLASHER_SIMULATOR)
+                        simUsbDiag.queueFull++;
+#endif
                         if (cmd->data != nullptr) free(cmd->data);
                         delete cmd;
+                    } else {
+#if defined(FLASHER_SIMULATOR)
+                        simUsbDiag.queueAccepted++;
+#endif
                     }
                     cmd = nullptr;
                 }
@@ -323,7 +350,8 @@ typedef enum {
     CMD_AUTOFLASH = 87,
     CMD_COMPLETE = 88,
     CMD_READ_EEPROM = 90,
-    CMD_WRITE_EEPROM = 91
+    CMD_WRITE_EEPROM = 91,
+    CMD_SIM_DIAGNOSTICS = 99
 
 } ZBS_UART_PROTO;
 uint32_t FLASHER_VERSION = 0x00000032;
@@ -347,6 +375,29 @@ static constexpr uint32_t SIM_NRF_INFO_SIZE = 4096;
 static uint8_t simNrfFlash[SIM_NRF_FLASH_SIZE];
 static uint8_t simNrfInfo[SIM_NRF_INFO_SIZE];
 static bool simNrfInitialized = false;
+
+// Temporary protocol diagnostics exposed only by the simulator build.
+struct SimUsbDiagnostics {
+    uint32_t rxBytes = 0;
+    uint32_t rxReadCalls = 0;
+    uint32_t maxAvailable = 0;
+    uint32_t maxRead = 0;
+    uint32_t framesStarted = 0;
+    uint32_t crcErrors = 0;
+    uint32_t parserTimeouts = 0;
+    uint32_t queueAccepted = 0;
+    uint32_t queueFull = 0;
+    uint32_t commandsProcessed = 0;
+};
+static SimUsbDiagnostics simUsbDiag;
+
+static void simDiagPut32(uint8_t* out, uint32_t value) {
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+    out[2] = (uint8_t)(value >> 16);
+    out[3] = (uint8_t)(value >> 24);
+}
+
 static void simNrfInit() {
     if (simNrfInitialized) return;
     memset(simNrfFlash, 0xFF, sizeof(simNrfFlash));
@@ -471,6 +522,9 @@ attemptWriteEEP:
 }
 
 void processFlasherCommand(struct flasherCommand* cmd) {
+#if defined(FLASHER_SIMULATOR)
+    simUsbDiag.commandsProcessed++;
+#endif
     uint8_t* tempbuffer;
     uint8_t temp_buff[16];
     uint32_t spi_speed = 0;
@@ -478,6 +532,23 @@ void processFlasherCommand(struct flasherCommand* cmd) {
     static uint32_t curspeed = 0;
 
     switch (cmd->command) {
+#if defined(FLASHER_SIMULATOR)
+        case CMD_SIM_DIAGNOSTICS: {
+            uint8_t diagnostics[40];
+            simDiagPut32(diagnostics + 0, simUsbDiag.rxBytes);
+            simDiagPut32(diagnostics + 4, simUsbDiag.rxReadCalls);
+            simDiagPut32(diagnostics + 8, simUsbDiag.maxAvailable);
+            simDiagPut32(diagnostics + 12, simUsbDiag.maxRead);
+            simDiagPut32(diagnostics + 16, simUsbDiag.framesStarted);
+            simDiagPut32(diagnostics + 20, simUsbDiag.crcErrors);
+            simDiagPut32(diagnostics + 24, simUsbDiag.parserTimeouts);
+            simDiagPut32(diagnostics + 28, simUsbDiag.queueAccepted);
+            simDiagPut32(diagnostics + 32, simUsbDiag.queueFull);
+            simDiagPut32(diagnostics + 36, simUsbDiag.commandsProcessed);
+            sendFlasherAnswer(cmd->command, diagnostics, sizeof(diagnostics));
+            break;
+        }
+#endif
         case CMD_GET_VERSION:
             temp_buff[0] = FLASHER_VERSION >> 24;
             temp_buff[1] = FLASHER_VERSION >> 16;
@@ -911,9 +982,19 @@ void usbFlasherTask(void* parameter) {
         uint8_t rxbuf[64];
         while (USBSerial.available() > 0) {
             size_t count = USBSerial.available();
+#if defined(FLASHER_SIMULATOR)
+            if (count > simUsbDiag.maxAvailable) simUsbDiag.maxAvailable = count;
+#endif
             if (count > sizeof(rxbuf)) count = sizeof(rxbuf);
             size_t received = USBSerial.read(rxbuf, count);
-            if (received > 0) flasherUartHandler(rxbuf, (uint8_t)received);
+            if (received > 0) {
+#if defined(FLASHER_SIMULATOR)
+                simUsbDiag.rxBytes += received;
+                simUsbDiag.rxReadCalls++;
+                if (received > simUsbDiag.maxRead) simUsbDiag.maxRead = received;
+#endif
+                flasherUartHandler(rxbuf, (uint8_t)received);
+            }
         }
 #endif
         while (serialPassthroughState) {
