@@ -1,3 +1,4 @@
+#include <esp_mac.h>
 #include "flasher.h"
 
 #include <Arduino.h>
