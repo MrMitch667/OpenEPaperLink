@@ -155,6 +155,8 @@ struct SimUsbDiagnostics {
     uint32_t lastReadSize = 0;
     uint32_t maxReadGapMs = 0;
     uint32_t parserBytesProcessed = 0;
+    uint32_t emptyReads = 0;
+    uint32_t singleByteReads = 0;
 };
 static SimUsbDiagnostics simUsbDiag;
 
@@ -565,7 +567,7 @@ void processFlasherCommand(struct flasherCommand* cmd) {
     switch (cmd->command) {
 #if defined(FLASHER_SIMULATOR)
         case CMD_SIM_DIAGNOSTICS: {
-            uint8_t diagnostics[88];
+            uint8_t diagnostics[96];
             simDiagPut32(diagnostics + 0, simUsbDiag.rxBytes);
             simDiagPut32(diagnostics + 4, simUsbDiag.rxReadCalls);
             simDiagPut32(diagnostics + 8, simUsbDiag.maxAvailable);
@@ -588,6 +590,8 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             simDiagPut32(diagnostics + 76, simUsbDiag.lastReadSize);
             simDiagPut32(diagnostics + 80, simUsbDiag.maxReadGapMs);
             simDiagPut32(diagnostics + 84, simUsbDiag.parserBytesProcessed);
+            simDiagPut32(diagnostics + 88, simUsbDiag.emptyReads);
+            simDiagPut32(diagnostics + 92, simUsbDiag.singleByteReads);
             sendFlasherAnswer(cmd->command, diagnostics, sizeof(diagnostics));
             break;
         }
@@ -1024,31 +1028,53 @@ void usbFlasherTask(void* parameter) {
     while (true) {
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
         // The C3 CDC/JTAG driver does not expose the S2 USB-OTG event callbacks.
-        // Poll the CDC stream and feed the same protocol parser.
+        // Read only bytes that are already available. Stream::read(buffer, len)
+        // can wait for the full requested length and stall this receive task.
         uint8_t rxbuf[64];
+        uint8_t rxlen = 0;
         while (USBSerial.available() > 0) {
-            size_t count = USBSerial.available();
+            const int received = USBSerial.read();
+            if (received < 0) {
 #if defined(FLASHER_SIMULATOR)
-            if (count > simUsbDiag.maxAvailable) simUsbDiag.maxAvailable = count;
+                simUsbDiag.emptyReads++;
 #endif
-            if (count > sizeof(rxbuf)) count = sizeof(rxbuf);
-            size_t received = USBSerial.read(rxbuf, count);
-            if (received > 0) {
+                break;
+            }
+
+            rxbuf[rxlen++] = (uint8_t)received;
 #if defined(FLASHER_SIMULATOR)
-                const uint32_t now = millis();
-                if (lastUsbReadMs != 0) {
-                    const uint32_t readGap = now - lastUsbReadMs;
-                    if (readGap > simUsbDiag.maxReadGapMs) {
-                        simUsbDiag.maxReadGapMs = readGap;
-                    }
+            const uint32_t now = millis();
+            if (lastUsbReadMs != 0) {
+                const uint32_t readGap = now - lastUsbReadMs;
+                if (readGap > simUsbDiag.maxReadGapMs) {
+                    simUsbDiag.maxReadGapMs = readGap;
                 }
-                lastUsbReadMs = now;
-                simUsbDiag.rxBytes += (uint32_t)received;
-                simUsbDiag.rxReadCalls++;
-                simUsbDiag.lastReadSize = (uint32_t)received;
-                if ((uint32_t)received > simUsbDiag.maxRead) simUsbDiag.maxRead = (uint32_t)received;
+            }
+            lastUsbReadMs = now;
+            simUsbDiag.rxBytes++;
+            simUsbDiag.rxReadCalls++;
+            simUsbDiag.singleByteReads++;
+            simUsbDiag.lastReadSize = 1;
+            if (simUsbDiag.maxRead < 1) simUsbDiag.maxRead = 1;
+            const size_t availableNow = USBSerial.available() + 1;
+            if (availableNow > simUsbDiag.maxAvailable) {
+                simUsbDiag.maxAvailable = (uint32_t)availableNow;
+            }
 #endif
-                flasherUartHandler(rxbuf, (uint8_t)received);
+            if (rxlen == sizeof(rxbuf)) {
+                if (!serialPassthroughState) {
+                    flasherUartHandler(rxbuf, rxlen);
+                } else {
+                    Serial1.write(rxbuf, rxlen);
+                }
+                rxlen = 0;
+            }
+        }
+        if (rxlen > 0) {
+            if (!serialPassthroughState) {
+                flasherUartHandler(rxbuf, rxlen);
+            } else {
+                Serial1.write(rxbuf, rxlen);
             }
         }
 #endif
