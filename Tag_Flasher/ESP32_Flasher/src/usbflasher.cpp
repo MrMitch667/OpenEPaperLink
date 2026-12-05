@@ -920,7 +920,13 @@ void usbFlasherTask(void* parameter) {
             tagDebugPassthrough();
             vTaskDelay(1 / portTICK_PERIOD_MS);
         }
-        BaseType_t queuereceive = xQueueReceive(flasherCmdQueue, &cmd, 1000 / portTICK_PERIOD_MS);  // timeout every second to make sure the timeout gets triggered after a while
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+        // Keep polling USB frequently: the C3 has no CDC RX event callback, and
+        // blocking here can split a multi-packet command beyond the parser timeout.
+        BaseType_t queuereceive = xQueueReceive(flasherCmdQueue, &cmd, 10 / portTICK_PERIOD_MS);
+#else
+        BaseType_t queuereceive = xQueueReceive(flasherCmdQueue, &cmd, 1000 / portTICK_PERIOD_MS);
+#endif
         if (queuereceive == pdTRUE) {
             processFlasherCommand(cmd);
             lastCmdTimeStamp = millis();
