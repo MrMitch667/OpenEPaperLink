@@ -7,6 +7,7 @@ import serial
 
 CMD_GET_VERSION = 1
 CMD_SELECT_NRF82511 = 61
+CMD_READ_INFOPAGE = 80
 CMD_READ_FLASH = 81
 CMD_WRITE_FLASH = 83
 
@@ -70,17 +71,24 @@ def main():
         initial = send(port, CMD_READ_FLASH)
         if initial[:8] != b"SIMNRF52":
             raise RuntimeError(f"Unexpected simulated flash signature: {initial[:8]!r}")
-        print("PASS: simulated nRF52 selected; flash signature verified")
+        send(port, CMD_SELECT_NRF82511)
+        info = send(port, CMD_READ_INFOPAGE)
+        if info[:7] != b"SIMINFO":
+            raise RuntimeError(f"Unexpected simulated info signature: {info[:7]!r}")
+        print("PASS: simulated nRF52 selected; flash and info signatures verified")
+
+        # Two adjacent blocks catch accidental re-erasure of the same flash page.
+        send(port, CMD_SELECT_NRF82511)
+        first = bytes((i * 37 + 11) & 0xFF for i in range(256))
+        second = bytes((i * 19 + 7) & 0xFF for i in range(256))
+        send(port, CMD_WRITE_FLASH, first)
+        send(port, CMD_WRITE_FLASH, second)
 
         send(port, CMD_SELECT_NRF82511)
-        test_data = bytes((i * 37 + 11) & 0xFF for i in range(256))
-        send(port, CMD_WRITE_FLASH, test_data)
-
-        send(port, CMD_SELECT_NRF82511)
-        actual = send(port, CMD_READ_FLASH)
-        if actual != test_data:
+        actual = send(port, CMD_READ_FLASH) + send(port, CMD_READ_FLASH)
+        if actual != first + second:
             raise RuntimeError("Flash write/read-back verification failed")
-        print("PASS: simulated flash write/read-back verified")
+        print("PASS: adjacent flash blocks survived page handling and read-back")
 
 
 if __name__ == "__main__":
