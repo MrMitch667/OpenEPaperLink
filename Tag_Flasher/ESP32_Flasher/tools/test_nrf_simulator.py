@@ -48,8 +48,14 @@ def response(port, expected_command):
 
 
 def send(port, command, payload=b"", expected=None):
-    port.write(packet(command, payload))
-    port.flush()
+    frame = packet(command, payload)
+
+    # Send in smaller chunks to test C3 USB CDC reception.
+    for offset in range(0, len(frame), 32):
+        port.write(frame[offset:offset + 32])
+        port.flush()
+        time.sleep(0.005)
+
     return response(port, command if expected is None else expected)
 
 
