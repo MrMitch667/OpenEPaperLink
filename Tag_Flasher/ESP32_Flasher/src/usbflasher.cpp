@@ -1030,9 +1030,17 @@ void usbFlasherTask(void* parameter) {
         // The C3 CDC/JTAG driver does not expose the S2 USB-OTG event callbacks.
         // Read only bytes that are already available. Stream::read(buffer, len)
         // can wait for the full requested length and stall this receive task.
-        uint8_t rxbuf[64];
-        uint8_t rxlen = 0;
+        uint8_t passthroughBuf[64];
+        uint8_t passthroughLen = 0;
         while (USBSerial.available() > 0) {
+#if defined(FLASHER_SIMULATOR)
+            const size_t availableBeforeRead = USBSerial.available();
+            if (availableBeforeRead > simUsbDiag.maxAvailable) {
+                simUsbDiag.maxAvailable = (uint32_t)availableBeforeRead;
+            }
+#endif
+            // available() guarantees that read() should return immediately;
+            // unlike read(buffer, len), this never waits for a requested byte count.
             const int received = USBSerial.read();
             if (received < 0) {
 #if defined(FLASHER_SIMULATOR)
@@ -1041,7 +1049,6 @@ void usbFlasherTask(void* parameter) {
                 break;
             }
 
-            rxbuf[rxlen++] = (uint8_t)received;
 #if defined(FLASHER_SIMULATOR)
             const uint32_t now = millis();
             if (lastUsbReadMs != 0) {
@@ -1056,26 +1063,22 @@ void usbFlasherTask(void* parameter) {
             simUsbDiag.singleByteReads++;
             simUsbDiag.lastReadSize = 1;
             if (simUsbDiag.maxRead < 1) simUsbDiag.maxRead = 1;
-            const size_t availableNow = USBSerial.available() + 1;
-            if (availableNow > simUsbDiag.maxAvailable) {
-                simUsbDiag.maxAvailable = (uint32_t)availableNow;
-            }
 #endif
-            if (rxlen == sizeof(rxbuf)) {
-                if (!serialPassthroughState) {
-                    flasherUartHandler(rxbuf, rxlen);
-                } else {
-                    Serial1.write(rxbuf, rxlen);
+            if (serialPassthroughState) {
+                passthroughBuf[passthroughLen++] = (uint8_t)received;
+                if (passthroughLen == sizeof(passthroughBuf)) {
+                    Serial1.write(passthroughBuf, passthroughLen);
+                    passthroughLen = 0;
                 }
-                rxlen = 0;
+            } else {
+                // Feed each byte immediately so the parser's inter-byte timeout
+                // measures the actual receive stream, not the size of a batch.
+                uint8_t rxbyte = (uint8_t)received;
+                flasherUartHandler(&rxbyte, 1);
             }
         }
-        if (rxlen > 0) {
-            if (!serialPassthroughState) {
-                flasherUartHandler(rxbuf, rxlen);
-            } else {
-                Serial1.write(rxbuf, rxlen);
-            }
+        if (passthroughLen > 0) {
+            Serial1.write(passthroughBuf, passthroughLen);
         }
 #endif
         while (serialPassthroughState) {
