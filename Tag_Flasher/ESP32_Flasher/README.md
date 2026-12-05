@@ -4,7 +4,7 @@
 
 The `C3_Tag_Flasher` PlatformIO environment enables `FLASHER_SIMULATOR` by default. In this mode the USB command protocol is exercised against an in-memory nRF52 model instead of a physical tag.
 
-**No tag should be connected during simulator testing.** The simulator does not instantiate `nrfswd`, configure SWD GPIOs, or issue SWD transactions. nRF52 select reports a connected, unlocked target. It provides 256 KiB of simulated flash and 4 KiB of simulated info memory, supports reads, writes, page erases, and erase commands, and starts with recognizable `SIMNRF52` / `SIMINFO` signatures.
+**No tag should be connected during simulator testing.** The simulator does not instantiate `nrfswd`, configure SWD GPIOs, or issue SWD transactions. nRF52 select reports a connected, unlocked target. It provides 64 KiB of simulated flash and 4 KiB of simulated info memory, supports reads, writes, page erases, and erase commands, and starts with recognizable `SIMNRF52` / `SIMINFO` signatures.
 
 Build and upload from this directory:
 
