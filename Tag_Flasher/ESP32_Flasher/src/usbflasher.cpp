@@ -1,7 +1,4 @@
 #include <Arduino.h>
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-#include "driver/usb_serial_jtag.h"
-#endif
 
 #if !defined(CONFIG_IDF_TARGET_ESP32C3)
 #include "USB.h"
@@ -1050,6 +1047,10 @@ void usbFlasherTask(void* parameter) {
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
     // The C3 uses its fixed-function USB Serial/JTAG peripheral. Arduino
     // Serial is mapped to this interface by ARDUINO_USB_CDC_ON_BOOT.
+    // HWCDC has an ISR-fed RX queue (256 bytes by default). Enlarge it before
+    // begin(), then use its non-blocking bulk read() to drain complete USB
+    // packet batches without waiting for a requested byte count.
+    USBSerial.setRxBufferSize(1024);
     USBSerial.begin(115200);
     USBSerial.setTimeout(1000);
 
@@ -1075,20 +1076,18 @@ void usbFlasherTask(void* parameter) {
 #endif
 
     while (true) {
-        // Read directly from the ESP-IDF USB Serial/JTAG driver's RX ring
-        // buffer. USBSerial.begin() above initializes this same peripheral;
-        // the non-blocking IDF call drains up to one USB packet per iteration.
-        const int received = usb_serial_jtag_read_bytes(
-            rxBuffer, sizeof(rxBuffer), 0
-        );
+        // HWCDC::read(buffer, size) drains the ISR-fed RX queue immediately;
+        // unlike Stream::readBytes(), it does not wait for the full size.
+        const size_t availableBeforeRead = USBSerial.available();
+        const int received = USBSerial.read(rxBuffer, sizeof(rxBuffer));
         const bool receivedAny = received > 0;
 
 #if defined(FLASHER_SIMULATOR)
+        if (availableBeforeRead > simUsbDiag.maxAvailable) {
+            simUsbDiag.maxAvailable = (uint32_t)availableBeforeRead;
+        }
         if (received > 0) {
             const uint32_t count = (uint32_t)received;
-            if (count > simUsbDiag.maxAvailable) {
-                simUsbDiag.maxAvailable = count;
-            }
             if (count > simUsbDiag.maxRead) {
                 simUsbDiag.maxRead = count;
             }
