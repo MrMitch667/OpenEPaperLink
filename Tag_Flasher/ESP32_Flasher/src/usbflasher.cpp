@@ -341,7 +341,7 @@ CC_interface *ccflasherp;
 // Compile-time nRF simulator for safe USB protocol testing on the ESP32-C3.
 // This backend never constructs nrfswd and therefore never configures or toggles SWD pins.
 #if defined(FLASHER_SIMULATOR)
-static constexpr uint32_t SIM_NRF_FLASH_SIZE = 256 * 1024;
+static constexpr uint32_t SIM_NRF_FLASH_SIZE = 64 * 1024;
 static constexpr uint32_t SIM_NRF_PAGE_SIZE = 4096;
 static constexpr uint32_t SIM_NRF_INFO_SIZE = 4096;
 static uint8_t simNrfFlash[SIM_NRF_FLASH_SIZE];
