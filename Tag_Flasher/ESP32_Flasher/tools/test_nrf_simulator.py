@@ -10,6 +10,7 @@ CMD_SELECT_NRF82511 = 61
 CMD_READ_INFOPAGE = 80
 CMD_READ_FLASH = 81
 CMD_WRITE_FLASH = 83
+CMD_SIM_DIAGNOSTICS = 99
 
 
 def packet(command, payload=b""):
@@ -47,16 +48,34 @@ def response(port, expected_command):
     return payload
 
 
-def send(port, command, payload=b"", expected=None):
+def send(port, command, payload=b"", expected=None, chunk_size=32):
     frame = packet(command, payload)
 
-    # Send in smaller chunks to test C3 USB CDC reception.
-    for offset in range(0, len(frame), 32):
-        port.write(frame[offset:offset + 32])
+    if chunk_size is None:
+        # Single host write: deliberately exercises the unpaced USB receive path.
+        port.write(frame)
         port.flush()
-        time.sleep(0.005)
+    else:
+        for offset in range(0, len(frame), chunk_size):
+            port.write(frame[offset:offset + chunk_size])
+            port.flush()
+            time.sleep(0.005)
 
     return response(port, command if expected is None else expected)
+
+
+def decode_diagnostics(payload):
+    if len(payload) != 40:
+        raise RuntimeError(f"Invalid diagnostics payload length: {len(payload)}")
+    names = (
+        "rx_bytes", "rx_read_calls", "max_available", "max_read",
+        "frames_started", "crc_errors", "parser_timeouts",
+        "queue_accepted", "queue_full", "commands_processed",
+    )
+    return {
+        name: int.from_bytes(payload[index * 4:index * 4 + 4], "little")
+        for index, name in enumerate(names)
+    }
 
 
 def main():
@@ -95,6 +114,24 @@ def main():
         if actual != first + second:
             raise RuntimeError("Flash write/read-back verification failed")
         print("PASS: adjacent flash blocks survived page handling and read-back")
+
+        # Compare an unpaced 267-byte host write with the chunked path above.
+        send(port, CMD_SELECT_NRF82511)
+        before = decode_diagnostics(send(port, CMD_SIM_DIAGNOSTICS))
+        probe = bytes((i * 13 + 5) & 0xFF for i in range(256))
+        single_write_ok = True
+        try:
+            send(port, CMD_WRITE_FLASH, probe, chunk_size=None)
+        except TimeoutError:
+            single_write_ok = False
+            # Let the firmware's incomplete-frame timeout expire before querying it.
+            time.sleep(0.30)
+
+        after = decode_diagnostics(send(port, CMD_SIM_DIAGNOSTICS))
+        print("Single-write probe:", "PASS" if single_write_ok else "NO RESPONSE")
+        print("USB/parser diagnostic deltas:")
+        for name in before:
+            print(f"  {name}: {after[name] - before[name]}")
 
 
 if __name__ == "__main__":
