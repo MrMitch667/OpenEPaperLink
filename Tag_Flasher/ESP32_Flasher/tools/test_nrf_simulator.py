@@ -120,7 +120,7 @@ def main():
             raise RuntimeError("Flash write/read-back verification failed")
         print("PASS: adjacent flash blocks survived page handling and read-back")
 
-        # Compare an unpaced 267-byte host write with the chunked path above.
+        # Compare an unpaced 265-byte host write with the chunked path above.
         send(port, CMD_SELECT_NRF82511)
         before = decode_diagnostics(send(port, CMD_SIM_DIAGNOSTICS))
         probe = bytes((i * 13 + 5) & 0xFF for i in range(256))

@@ -1117,8 +1117,8 @@ void usbFlasherTask(void* parameter) {
                     passthroughLen = 0;
                 }
             } else {
-                const uint8_t rxbyte = (uint8_t)received;
-                flasherUartHandler((uint8_t*)&rxbyte, 1);
+                uint8_t rxbyte = (uint8_t)received;
+                flasherUartHandler(&rxbyte, 1);
             }
         }
 
