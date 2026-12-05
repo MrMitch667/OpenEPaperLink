@@ -65,12 +65,16 @@ def send(port, command, payload=b"", expected=None, chunk_size=32):
 
 
 def decode_diagnostics(payload):
-    if len(payload) != 40:
+    if len(payload) != 80:
         raise RuntimeError(f"Invalid diagnostics payload length: {len(payload)}")
     names = (
         "rx_bytes", "rx_read_calls", "max_available", "max_read",
         "frames_started", "crc_errors", "parser_timeouts",
         "queue_accepted", "queue_full", "commands_processed",
+        "parser_state", "parser_expected_len", "parser_data_index",
+        "parser_command", "parser_last_byte", "parser_last_gap_ms",
+        "timeout_state", "timeout_expected_len", "timeout_data_index",
+        "last_read_size",
     )
     return {
         name: int.from_bytes(payload[index * 4:index * 4 + 4], "little")
