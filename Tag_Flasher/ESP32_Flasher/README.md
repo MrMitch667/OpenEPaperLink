@@ -24,7 +24,7 @@ The test selects the simulated nRF52, checks its initial signature, writes test 
 
 ### USB receive and command execution
 
-On the C3, USB reception and flasher-command execution run independently. The high-priority USB task continuously drains the USB Serial/JTAG receive buffer and feeds the OEPL frame parser; a lower-priority command task performs SWD operations and sends acknowledgements. This prevents a slow erase/write operation from stopping USB reception. The existing OEPL frame format, command IDs, checksums, and response format are unchanged.
+On the C3, USB reception and flasher-command execution run independently. The high-priority USB task drains the interrupt-fed HWCDC receive queue using non-blocking bulk reads. The C3 RX queue is increased from the Arduino default of 256 bytes to 1024 bytes before USB startup. A lower-priority command task performs SWD operations and sends acknowledgements. This prevents a slow erase/write operation from stopping USB reception. The existing OEPL frame format, command IDs, checksums, and response format are unchanged.
 
 The intended PC-side tool is the existing `OEPL-Flasher.py`; it should not need a C3-specific protocol or modification. The simulator smoke test is a transport regression test, not a substitute for running the official host flasher end-to-end.
 
