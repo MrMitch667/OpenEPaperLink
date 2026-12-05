@@ -131,6 +131,29 @@ void sendFlasherAnswer(uint8_t answer_cmd, uint8_t* ans_buff, uint32_t len) {
     free(answer_buffer);
 }
 
+// Temporary protocol diagnostics exposed only by the simulator build.
+struct SimUsbDiagnostics {
+    uint32_t rxBytes = 0;
+    uint32_t rxReadCalls = 0;
+    uint32_t maxAvailable = 0;
+    uint32_t maxRead = 0;
+    uint32_t framesStarted = 0;
+    uint32_t crcErrors = 0;
+    uint32_t parserTimeouts = 0;
+    uint32_t queueAccepted = 0;
+    uint32_t queueFull = 0;
+    uint32_t commandsProcessed = 0;
+};
+static SimUsbDiagnostics simUsbDiag;
+
+static void simDiagPut32(uint8_t* out, uint32_t value) {
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+    out[2] = (uint8_t)(value >> 16);
+    out[3] = (uint8_t)(value >> 24);
+}
+
+
 void flasherUartHandler(uint8_t* data, uint8_t len) {
     static struct flasherCommand* cmd;
     static uint8_t flasherSerialState = FLASHER_WAIT_A;
@@ -376,27 +399,6 @@ static uint8_t simNrfFlash[SIM_NRF_FLASH_SIZE];
 static uint8_t simNrfInfo[SIM_NRF_INFO_SIZE];
 static bool simNrfInitialized = false;
 
-// Temporary protocol diagnostics exposed only by the simulator build.
-struct SimUsbDiagnostics {
-    uint32_t rxBytes = 0;
-    uint32_t rxReadCalls = 0;
-    uint32_t maxAvailable = 0;
-    uint32_t maxRead = 0;
-    uint32_t framesStarted = 0;
-    uint32_t crcErrors = 0;
-    uint32_t parserTimeouts = 0;
-    uint32_t queueAccepted = 0;
-    uint32_t queueFull = 0;
-    uint32_t commandsProcessed = 0;
-};
-static SimUsbDiagnostics simUsbDiag;
-
-static void simDiagPut32(uint8_t* out, uint32_t value) {
-    out[0] = (uint8_t)value;
-    out[1] = (uint8_t)(value >> 8);
-    out[2] = (uint8_t)(value >> 16);
-    out[3] = (uint8_t)(value >> 24);
-}
 
 static void simNrfInit() {
     if (simNrfInitialized) return;
