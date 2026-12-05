@@ -338,6 +338,30 @@ flasher* zbsflasherp;
 nrfswd* nrfflasherp;
 CC_interface *ccflasherp;
 
+// Compile-time nRF simulator for safe USB protocol testing on the ESP32-C3.
+// This backend never constructs nrfswd and therefore never configures or toggles SWD pins.
+#if defined(FLASHER_SIMULATOR)
+static constexpr uint32_t SIM_NRF_FLASH_SIZE = 256 * 1024;
+static constexpr uint32_t SIM_NRF_PAGE_SIZE = 4096;
+static constexpr uint32_t SIM_NRF_INFO_SIZE = 4096;
+static uint8_t simNrfFlash[SIM_NRF_FLASH_SIZE];
+static uint8_t simNrfInfo[SIM_NRF_INFO_SIZE];
+static bool simNrfInitialized = false;
+static void simNrfInit() {
+    if (simNrfInitialized) return;
+    memset(simNrfFlash, 0xFF, sizeof(simNrfFlash));
+    memset(simNrfInfo, 0xFF, sizeof(simNrfInfo));
+    const uint8_t flashSignature[] = {'S','I','M','N','R','F','5','2'};
+    memcpy(simNrfFlash, flashSignature, sizeof(flashSignature));
+    const uint8_t infoSignature[] = {'S','I','M','I','N','F','O'};
+    memcpy(simNrfInfo, infoSignature, sizeof(infoSignature));
+    simNrfInitialized = true;
+}
+static void simNrfErase(uint8_t* memory, uint32_t size) {
+    memset(memory, 0xFF, size);
+}
+#endif
+
 uint8_t waitSerialReply() {
     uint8_t cmd[4] = {0};
     uint32_t start = millis();
@@ -480,6 +504,13 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             sendFlasherAnswer(CMD_SET_TESTP, NULL, 0);
             break;
         case CMD_RESET:
+#if defined(FLASHER_SIMULATOR)
+            if (selectedController == CONTROLLER_NRF82511) {
+                selectedController = CONTROLLER_ZBS243;
+                sendFlasherAnswer(CMD_RESET, NULL, 0);
+                break;
+            }
+#endif
             if (zbsflasherp != nullptr) {
                 zbsflasherp->zbs->reset();
                 delete zbsflasherp;
@@ -503,6 +534,14 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             sendFlasherAnswer(CMD_RESET, NULL, 0);
             break;
         case CMD_ERASE_FLASH:
+#if defined(FLASHER_SIMULATOR)
+            if (selectedController == CONTROLLER_NRF82511) {
+                simNrfInit(); simNrfErase(simNrfFlash, sizeof(simNrfFlash));
+                currentFlasherOffset = 0;
+                sendFlasherAnswer(CMD_ERASE_FLASH, NULL, 0);
+                break;
+            }
+#endif
             if (selectedController == CONTROLLER_NRF82511) {
             } else if (selectedController == CONTROLLER_ZBS243) {
                 if (zbsflasherp == nullptr) return;
@@ -514,7 +553,16 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             sendFlasherAnswer(CMD_ERASE_FLASH, NULL, 0);
             break;
         case CMD_ERASE_INFOPAGE:
+#if defined(FLASHER_SIMULATOR)
             if (selectedController == CONTROLLER_NRF82511) {
+                simNrfInit(); simNrfErase(simNrfInfo, sizeof(simNrfInfo));
+                currentFlasherOffset = 0;
+                sendFlasherAnswer(CMD_ERASE_INFOPAGE, NULL, 0);
+                break;
+            }
+#endif
+            if (selectedController == CONTROLLER_NRF82511) {
+                if (nrfflasherp == nullptr) return;
                 nrfflasherp->erase_uicr();
             } else if (selectedController == CONTROLLER_ZBS243) {
                 if (zbsflasherp == nullptr) return;
@@ -523,6 +571,14 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             sendFlasherAnswer(CMD_ERASE_INFOPAGE, NULL, 0);
             break;
         case CMD_ERASE_ALL:
+#if defined(FLASHER_SIMULATOR)
+            if (selectedController == CONTROLLER_NRF82511) {
+                simNrfInit(); simNrfErase(simNrfFlash, sizeof(simNrfFlash)); simNrfErase(simNrfInfo, sizeof(simNrfInfo));
+                currentFlasherOffset = 0;
+                sendFlasherAnswer(CMD_ERASE_ALL, NULL, 0);
+                break;
+            }
+#endif
             if (selectedController == CONTROLLER_NRF82511) {
                 if (nrfflasherp == nullptr) return;
                 nrfflasherp->nrf_erase_all();
@@ -560,11 +616,17 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             sendFlasherAnswer(CMD_SELECT_CC, temp_buff, 1);
             break;
         case CMD_SELECT_NRF82511:
+#if defined(FLASHER_SIMULATOR)
+            // Report connected/unlocked without touching physical SWD pins.
+            simNrfInit();
+            temp_buff[0] = 1;
+#else
             // powerControl(true, (uint8_t*)powerPins2, 4);
             nrfflasherp = new nrfswd(FLASHER_EXT_MISO, FLASHER_EXT_CLK);
             nrfflasherp->showDebug = false;
             nrfflasherp->init();
             temp_buff[0] = nrfflasherp->isConnected ? (nrfflasherp->isLocked ? 2 : 1) : 0;
+#endif
             sendFlasherAnswer(CMD_SELECT_NRF82511, temp_buff, 1);
             currentFlasherOffset = 0;
             selectedController = CONTROLLER_NRF82511;
@@ -585,6 +647,16 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             uint8_t* bufferp;
             uint32_t cur_len;
             if (selectedController == CONTROLLER_NRF82511) {
+#if defined(FLASHER_SIMULATOR)
+                simNrfInit();
+                if (currentFlasherOffset >= SIM_NRF_FLASH_SIZE) sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
+                else {
+                    uint32_t n = min((uint32_t)256, SIM_NRF_FLASH_SIZE - currentFlasherOffset);
+                    bufferp = (uint8_t*)malloc(n); if (!bufferp) return;
+                    memcpy(bufferp, simNrfFlash + currentFlasherOffset, n);
+                    currentFlasherOffset += n; sendFlasherAnswer(CMD_READ_FLASH, bufferp, n); free(bufferp);
+                }
+#else
                 if (nrfflasherp == nullptr) return;
                 if (currentFlasherOffset >= nrfflasherp->nrf_info.flash_size) {
                     sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
@@ -597,6 +669,7 @@ void processFlasherCommand(struct flasherCommand* cmd) {
                     sendFlasherAnswer(CMD_READ_FLASH, bufferp, cur_len);
                     if (bufferp != nullptr) free(bufferp);
                 }
+#endif
             } else if (selectedController == CONTROLLER_ZBS243) {
                 if (zbsflasherp == nullptr) return;
                 if (currentFlasherOffset >= 65536) {
@@ -631,6 +704,16 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             uint8_t* ibufferp;
             uint32_t icur_len;
             if (selectedController == CONTROLLER_NRF82511) {
+#if defined(FLASHER_SIMULATOR)
+                simNrfInit();
+                if (currentFlasherOffset >= SIM_NRF_INFO_SIZE) sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
+                else {
+                    uint32_t n = min((uint32_t)256, SIM_NRF_INFO_SIZE - currentFlasherOffset);
+                    ibufferp = (uint8_t*)malloc(n); if (!ibufferp) return;
+                    memcpy(ibufferp, simNrfInfo + currentFlasherOffset, n);
+                    currentFlasherOffset += n; sendFlasherAnswer(CMD_READ_INFOPAGE, ibufferp, n); free(ibufferp);
+                }
+#else
                 if (nrfflasherp == nullptr) return;
                 if (currentFlasherOffset >= 4096) {
                     sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
@@ -643,6 +726,7 @@ void processFlasherCommand(struct flasherCommand* cmd) {
                     sendFlasherAnswer(CMD_READ_INFOPAGE, ibufferp, icur_len);
                     if (ibufferp != nullptr) free(ibufferp);
                 }
+#endif
             } else if (selectedController == CONTROLLER_ZBS243) {
                 if (zbsflasherp == nullptr) return;
                 if (currentFlasherOffset >= 256) {
@@ -660,6 +744,20 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             break;
         case CMD_WRITE_FLASH:
             if (selectedController == CONTROLLER_NRF82511) {
+#if defined(FLASHER_SIMULATOR)
+                simNrfInit();
+                if (!cmd->len || currentFlasherOffset >= SIM_NRF_FLASH_SIZE || cmd->len > SIM_NRF_FLASH_SIZE - currentFlasherOffset)
+                    sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
+                else {
+                    uint32_t first = currentFlasherOffset / SIM_NRF_PAGE_SIZE;
+                    uint32_t last = (currentFlasherOffset + cmd->len - 1) / SIM_NRF_PAGE_SIZE;
+                    for (uint32_t page = first; page <= last; ++page)
+                        memset(simNrfFlash + page * SIM_NRF_PAGE_SIZE, 0xFF, SIM_NRF_PAGE_SIZE);
+                    memcpy(simNrfFlash + currentFlasherOffset, cmd->data, cmd->len);
+                    currentFlasherOffset += cmd->len;
+                    sendFlasherAnswer(CMD_WRITE_FLASH, NULL, 0);
+                }
+#else
                 if (nrfflasherp == nullptr) return;
                 if (currentFlasherOffset >= nrfflasherp->nrf_info.flash_size) {
                     sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
@@ -679,6 +777,7 @@ void processFlasherCommand(struct flasherCommand* cmd) {
                     currentFlasherOffset += cmd->len;
                     sendFlasherAnswer(CMD_WRITE_FLASH, NULL, 0);
                 }
+#endif
             } else if (selectedController == CONTROLLER_ZBS243) {
                 if (zbsflasherp == nullptr) return;
                 if (currentFlasherOffset >= 65536) {
@@ -701,6 +800,16 @@ void processFlasherCommand(struct flasherCommand* cmd) {
             break;
         case CMD_WRITE_INFOPAGE:
             if (selectedController == CONTROLLER_NRF82511) {
+#if defined(FLASHER_SIMULATOR)
+                simNrfInit();
+                if (!cmd->len || currentFlasherOffset >= SIM_NRF_INFO_SIZE || cmd->len > SIM_NRF_INFO_SIZE - currentFlasherOffset)
+                    sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
+                else {
+                    memcpy(simNrfInfo + currentFlasherOffset, cmd->data, cmd->len);
+                    currentFlasherOffset += cmd->len;
+                    sendFlasherAnswer(CMD_WRITE_INFOPAGE, NULL, 0);
+                }
+#else
                 if (nrfflasherp == nullptr) return;
                 if (currentFlasherOffset >= 4096) {
                     sendFlasherAnswer(CMD_COMPLETE, temp_buff, 1);
@@ -710,6 +819,7 @@ void processFlasherCommand(struct flasherCommand* cmd) {
                     currentFlasherOffset += cmd->len;
                     sendFlasherAnswer(CMD_WRITE_INFOPAGE, NULL, 0);
                 }
+#endif
             } else if (selectedController == CONTROLLER_ZBS243) {
                 if (zbsflasherp == nullptr) return;
                 if (currentFlasherOffset >= 1024) {
