@@ -120,6 +120,40 @@ def main():
             raise RuntimeError("Flash write/read-back verification failed")
         print("PASS: adjacent flash blocks survived page handling and read-back")
 
+        # Exercise addresses beyond the old 64 KiB simulator limit. The nRF52811
+        # has 192 KiB of code flash; write through 64 KiB + 512 bytes, then read
+        # the complete written range back. Each write is one unpaced 265-byte
+        # OEPL frame, matching the official host flasher's write behaviour.
+        send(port, CMD_SELECT_NRF82511)
+        boundary_blocks = 256 + 2
+        expected_boundary_data = bytearray()
+        for block_index in range(boundary_blocks):
+            block = bytes(
+                ((block_index * 256 + byte_index) * 13 + 5) & 0xFF
+                for byte_index in range(256)
+            )
+            expected_boundary_data.extend(block)
+            send(port, CMD_WRITE_FLASH, block, chunk_size=None)
+
+        send(port, CMD_SELECT_NRF82511)
+        actual_boundary_data = bytearray()
+        for _ in range(boundary_blocks):
+            actual_boundary_data.extend(send(port, CMD_READ_FLASH))
+
+        if actual_boundary_data != expected_boundary_data:
+            mismatch = next(
+                index for index, (actual_byte, expected_byte)
+                in enumerate(zip(actual_boundary_data, expected_boundary_data))
+                if actual_byte != expected_byte
+            )
+            raise RuntimeError(
+                f"Flash verification failed at offset 0x{mismatch:X}: "
+                f"got 0x{actual_boundary_data[mismatch]:02X}, "
+                f"expected 0x{expected_boundary_data[mismatch]:02X}"
+            )
+        print("PASS: 64 KiB boundary crossed; 66,048 bytes written and read back")
+
+
         # Compare an unpaced 265-byte host write with the chunked path above.
         send(port, CMD_SELECT_NRF82511)
         before = decode_diagnostics(send(port, CMD_SIM_DIAGNOSTICS))
