@@ -4,7 +4,7 @@
 
 The `C3_Tag_Flasher` PlatformIO environment enables `FLASHER_SIMULATOR` by default. In this mode the USB command protocol is exercised against an in-memory nRF52 model instead of a physical tag.
 
-**No tag should be connected during simulator testing.** The simulator does not instantiate `nrfswd`, configure SWD GPIOs, or issue SWD transactions. nRF52 select reports a connected, unlocked target. It provides 64 KiB of simulated flash and 4 KiB of simulated info memory, supports reads, writes, page erases, and erase commands, and starts with recognizable `SIMNRF52` / `SIMINFO` signatures.
+**No tag should be connected during simulator testing.** The simulator does not instantiate `nrfswd`, configure SWD GPIOs, or issue SWD transactions. nRF52 select reports a connected, unlocked target. It models the nRF52811's 192 KiB of code flash and 4 KiB of info memory, supports reads, writes, page erases, and erase commands, and starts with recognizable `SIMNRF52` / `SIMINFO` signatures.
 
 Build and upload from this directory:
 
@@ -20,7 +20,7 @@ python -m pip install pyserial
 python tools/test_nrf_simulator.py COM7
 ```
 
-The test selects the simulated nRF52, checks its initial signature, writes test blocks, reselects the target to reset the read/write offset, and verifies the written data. It also sends a normal 265-byte OEPL flash-write frame in one host write to exercise the same framing used by the PC flasher.
+The test selects the simulated nRF52, checks its initial signature, writes test blocks, and verifies the written data. It writes and reads back 66,048 bytes, crossing the 64 KiB address boundary that previously limited the simulator. The test also sends normal 265-byte OEPL flash-write frames in single host writes to exercise the same framing used by the PC flasher.
 
 ### USB receive and command execution
 
